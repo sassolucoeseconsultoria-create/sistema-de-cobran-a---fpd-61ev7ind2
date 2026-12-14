@@ -13,6 +13,7 @@ import {
   Layers,
   ArrowUpDown,
   Filter,
+  RefreshCw,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -37,13 +38,14 @@ import {
 } from '@/services/fpdService'
 import type { StoreRecord, FpdRecord } from '@/types/fpd'
 import { cn } from '@/lib/utils'
-import { isSessionExpiredError } from '@/lib/pocketbase/client'
+import { isSessionExpiredError, handleSessionExpired } from '@/lib/pocketbase/client'
 
 export const Lojas: React.FC = () => {
   const { toast } = useToast()
   const [stores, setStores] = useState<StoreRecord[]>([])
   const [records, setRecords] = useState<FpdRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
 
   // Search & Filter
   const [search, setSearch] = useState('')
@@ -72,21 +74,35 @@ export const Lojas: React.FC = () => {
   const [isClearingStores, setIsClearingStores] = useState(false)
 
   // Load data
+  // Carga de lojas e registros. Falha (inclusive sessão expirada) nunca deixa
+  // a lista silenciosamente vazia: sempre aparece faixa de erro com
+  // "Tentar novamente". Lista vazia do servidor também é tratada como carga
+  // incompleta, pois o sistema sempre tem lojas cadastradas.
   const loadData = async () => {
+    setLoading(true)
+    setLoadError(null)
     try {
-      setLoading(true)
       const [s, r] = await Promise.all([fetchStores(), fetchFpdRecords()])
+      if (!s || s.length === 0) {
+        setStores([])
+        setRecords(r ?? [])
+        setLoadError(
+          'A lista de lojas veio vazia do servidor (resposta incompleta). Clique em "Tentar novamente" para recarregar.',
+        )
+        return
+      }
       setStores(s)
       setRecords(r)
     } catch (err: unknown) {
+      console.error('Falha ao carregar lojas do backend:', err)
       if (isSessionExpiredError(err)) {
-        return
+        handleSessionExpired('Sua sessão foi encerrada. Faça login novamente.')
+        setLoadError(
+          'Sua sessão expirou e a lista de lojas não pôde ser carregada. Faça login novamente.',
+        )
+      } else {
+        setLoadError('Não foi possível carregar a lista de lojas. Tente novamente.')
       }
-      toast({
-        title: 'Erro ao carregar lojas',
-        description: 'Não foi possível carregar a lista de lojas.',
-        variant: 'destructive',
-      })
     } finally {
       setLoading(false)
     }
@@ -291,6 +307,27 @@ export const Lojas: React.FC = () => {
           </Button>
         </div>
       </div>
+
+      {/* Faixa de erro de carga (nunca lista vazia silenciosa) */}
+      {loadError && (
+        <div
+          role="alert"
+          className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-xs text-red-700"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+          <p className="flex-1 font-semibold leading-relaxed">{loadError}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => loadData()}
+            disabled={loading}
+            className="h-7 text-[11px] border-red-200 text-red-700 hover:bg-red-100 gap-1 shrink-0"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Tentar novamente</span>
+          </Button>
+        </div>
+      )}
 
       {/* Filters and Search */}
       <div className="bg-white rounded-xl border border-[#E3E9F2] shadow-xs overflow-hidden">
