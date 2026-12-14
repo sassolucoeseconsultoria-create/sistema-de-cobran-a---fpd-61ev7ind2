@@ -38,7 +38,7 @@ import {
 } from '@/services/fpdService'
 import type { StoreRecord, FpdRecord } from '@/types/fpd'
 import { cn } from '@/lib/utils'
-import { isSessionExpiredError, handleSessionExpired } from '@/lib/pocketbase/client'
+import pb, { isSessionExpiredError, handleSessionExpired } from '@/lib/pocketbase/client'
 
 export const Lojas: React.FC = () => {
   const { toast } = useToast()
@@ -81,8 +81,26 @@ export const Lojas: React.FC = () => {
   const loadData = async () => {
     setLoading(true)
     setLoadError(null)
+    const sessionMessage =
+      'Sua sessão expirou e a lista de lojas não pôde ser carregada. Faça login novamente.'
+    // Sem sessão válida o servidor responde 200 com lista vazia: não buscar.
+    if (!pb.authStore.isValid) {
+      handleSessionExpired('Sua sessão foi encerrada. Faça login novamente.')
+      setStores([])
+      setRecords([])
+      setLoadError(sessionMessage)
+      setLoading(false)
+      return
+    }
     try {
       const [s, r] = await Promise.all([fetchStores(), fetchFpdRecords()])
+      if (!pb.authStore.isValid) {
+        handleSessionExpired('Sua sessão foi encerrada. Faça login novamente.')
+        setStores([])
+        setRecords([])
+        setLoadError(sessionMessage)
+        return
+      }
       if (!s || s.length === 0) {
         setStores([])
         setRecords(r ?? [])
@@ -97,9 +115,7 @@ export const Lojas: React.FC = () => {
       console.error('Falha ao carregar lojas do backend:', err)
       if (isSessionExpiredError(err)) {
         handleSessionExpired('Sua sessão foi encerrada. Faça login novamente.')
-        setLoadError(
-          'Sua sessão expirou e a lista de lojas não pôde ser carregada. Faça login novamente.',
-        )
+        setLoadError(sessionMessage)
       } else {
         setLoadError('Não foi possível carregar a lista de lojas. Tente novamente.')
       }

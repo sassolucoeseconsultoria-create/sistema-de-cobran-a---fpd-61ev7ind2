@@ -51,6 +51,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }
 
   useEffect(() => {
+    // Token salvo porém expirado: o authStore ainda tem o registro, mas as listagens
+    // com regra `@request.auth.id != ''` voltam 200 vazio. Encerra a sessão aqui
+    // para a rota protegida mandar ao login com aviso, em vez de carregar telas vazias.
+    if (pb.authStore.token && !pb.authStore.isValid) {
+      handleSessionExpired('Sua sessão foi encerrada. Faça login novamente.')
+      setUser(null)
+      setToken(null)
+      setLoading(false)
+      return
+    }
+
     // Sync initial state and attempt refresh if valid to get up-to-date custom fields
     setUser(pb.authStore.record as User | null)
     setToken(pb.authStore.token)
