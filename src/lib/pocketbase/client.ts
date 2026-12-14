@@ -1,12 +1,12 @@
-import PocketBase from 'pocketbase'
-
-const pb = new PocketBase(import.meta.env.VITE_POCKETBASE_URL)
-pb.autoCancellation(false)
+// Reexporta a instância ÚNICA de PocketBase (definida em './instance').
+// NÃO criar outra instância aqui: isso divide o authStore e desautentica
+// requests silenciosamente (sintoma "200 mas tela vazia").
+// Reexport obrigatório dos utilitários de sessão — ver clientSurface.test.ts.
+import pb from './instance'
 
 export { pb }
 export default pb
 
-// Reexport obrigatório (regressão recorrente de build — ver clientSurface.test.ts)
 export {
   AUTH_REDIRECT_KEY,
   SESSION_EXPIRED_BANNER_KEY,
