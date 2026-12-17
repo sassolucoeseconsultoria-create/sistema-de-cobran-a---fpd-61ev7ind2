@@ -1,7 +1,12 @@
 routerAdd(
   'POST',
-  '/api/custom/residencial/batch',
+  '/backend/v1/custom/residencial/batch',
   (e) => {
+    // Somente usuários com papel ADM podem importar dados da aba Residencial
+    if (!e.auth || e.auth.get('role') !== 'ADM') {
+      return e.json(403, { error: 'Forbidden' })
+    }
+
     let rawBody
     try {
       rawBody = e.requestInfo().body
