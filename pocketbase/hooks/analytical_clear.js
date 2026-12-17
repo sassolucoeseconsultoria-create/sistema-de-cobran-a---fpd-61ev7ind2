@@ -2,6 +2,11 @@ routerAdd(
   'POST',
   '/backend/v1/custom/analytical/clear',
   (e) => {
+    // Somente usuários com papel ADM podem apagar dados do painel
+    if (!e.auth || e.auth.get('role') !== 'ADM') {
+      return e.json(403, { error: 'Forbidden' })
+    }
+
     let rawBody
     try {
       rawBody = e.requestInfo().body || {}
