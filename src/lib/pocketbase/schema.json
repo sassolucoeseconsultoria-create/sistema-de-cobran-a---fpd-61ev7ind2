@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-17T15:03:07.996Z",
+  "generatedAt": "2026-12-17T15:16:13.399Z",
   "collections": [
     {
       "name": "users",
@@ -366,11 +366,11 @@
       "name": "vendor_consolidations",
       "type": "base",
       "apiRules": {
-        "list": "",
-        "view": "",
-        "create": "",
-        "update": "",
-        "delete": ""
+        "list": "@request.auth.id != '' && @request.auth.role = 'ADM'",
+        "view": "@request.auth.id != '' && @request.auth.role = 'ADM'",
+        "create": "@request.auth.id != '' && @request.auth.role = 'ADM'",
+        "update": "@request.auth.id != '' && @request.auth.role = 'ADM'",
+        "delete": "@request.auth.id != '' && @request.auth.role = 'ADM'"
       },
       "fields": [
         {
