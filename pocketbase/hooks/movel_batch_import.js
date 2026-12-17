@@ -1,7 +1,12 @@
 routerAdd(
   'POST',
-  '/api/custom/movel/batch',
+  '/backend/v1/custom/movel/batch',
   (e) => {
+    // Somente usuários com papel ADM podem importar dados da aba Móvel
+    if (!e.auth || e.auth.get('role') !== 'ADM') {
+      return e.json(403, { error: 'Forbidden' })
+    }
+
     let rawBody
     try {
       rawBody = e.requestInfo().body
