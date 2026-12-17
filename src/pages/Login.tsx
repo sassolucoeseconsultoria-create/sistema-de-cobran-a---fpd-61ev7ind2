@@ -22,7 +22,7 @@ export const Login: React.FC = () => {
   const location = useLocation()
 
   const [email, setEmail] = useState('mind3adm@gmail.com')
-  const [password, setPassword] = useState('Skip@Pass')
+  const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
