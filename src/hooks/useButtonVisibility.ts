@@ -9,6 +9,7 @@ import {
 export interface UseButtonVisibilityResult {
   canShow: (botaoId: string) => boolean
   loading: boolean
+  error: string | null
   refresh: () => Promise<void>
   configs: ConfigBotaoRecord[]
 }
@@ -23,12 +24,18 @@ export function useButtonVisibility(telaId: string): UseButtonVisibilityResult {
   const { user } = useAuth()
   const [configs, setConfigs] = useState<ConfigBotaoRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
       setLoading(true)
+      setError(null)
       const data = await fetchConfigBotoes()
       setConfigs(data)
+    } catch (err: unknown) {
+      console.warn('Falha ao atualizar configurações de botões:', err)
+      setConfigs([])
+      setError('Não foi possível carregar as configurações de botões. Tente novamente.')
     } finally {
       setLoading(false)
     }
@@ -59,6 +66,7 @@ export function useButtonVisibility(telaId: string): UseButtonVisibilityResult {
   return {
     canShow,
     loading,
+    error,
     refresh,
     configs,
   }
