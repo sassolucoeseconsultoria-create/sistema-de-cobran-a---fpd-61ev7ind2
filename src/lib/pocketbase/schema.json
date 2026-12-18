@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T14:50:38.030Z",
+  "generatedAt": "2026-12-18T17:39:20.238Z",
   "collections": [
     {
       "name": "users",
@@ -236,11 +236,11 @@
       "name": "imported_files",
       "type": "base",
       "apiRules": {
-        "list": "",
-        "view": "",
-        "create": "",
-        "update": "",
-        "delete": ""
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.role = 'ADM'",
+        "update": "@request.auth.role = 'ADM'",
+        "delete": "@request.auth.role = 'ADM'"
       },
       "fields": [
         {
