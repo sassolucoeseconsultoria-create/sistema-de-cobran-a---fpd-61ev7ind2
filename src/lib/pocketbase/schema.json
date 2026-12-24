@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T17:39:20.238Z",
+  "generatedAt": "2026-12-24T14:19:19.684Z",
   "collections": [
     {
       "name": "users",
@@ -1131,11 +1131,11 @@
       "name": "reference_date_permissions",
       "type": "base",
       "apiRules": {
-        "list": "",
-        "view": "",
-        "create": "",
-        "update": "",
-        "delete": ""
+        "list": "@request.auth.id != ''",
+        "view": "@request.auth.id != ''",
+        "create": "@request.auth.role = 'ADM'",
+        "update": "@request.auth.role = 'ADM'",
+        "delete": "@request.auth.role = 'ADM'"
       },
       "fields": [
         {
