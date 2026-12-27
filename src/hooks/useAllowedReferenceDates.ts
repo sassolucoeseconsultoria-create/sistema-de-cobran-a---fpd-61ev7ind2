@@ -100,19 +100,27 @@ export function useAllowedReferenceDates(): UseAllowedReferenceDatesResult {
     load()
   }, [load])
 
-  // Escuta alterações em tempo real nas permissões de datas de referência
-  useRealtime<ReferenceDatePermissionRecord>('reference_date_permissions', (e) => {
-    if (e.action === 'create') {
-      setPermissions((prev) => {
-        if (prev.some((p) => p.id === e.record.id)) return prev
-        return [...prev, e.record]
-      })
-    } else if (e.action === 'update') {
-      setPermissions((prev) => prev.map((p) => (p.id === e.record.id ? { ...p, ...e.record } : p)))
-    } else if (e.action === 'delete') {
-      setPermissions((prev) => prev.filter((p) => p.id !== e.record.id))
-    }
-  })
+  // Escuta alterações em tempo real nas permissões de datas de referência.
+  // Restrita ao ADM logado: para deslogados e demais perfis a assinatura não é criada
+  // (o carregamento inicial via load() continua inalterado para o filtro de datas).
+  useRealtime<ReferenceDatePermissionRecord>(
+    'reference_date_permissions',
+    (e) => {
+      if (e.action === 'create') {
+        setPermissions((prev) => {
+          if (prev.some((p) => p.id === e.record.id)) return prev
+          return [...prev, e.record]
+        })
+      } else if (e.action === 'update') {
+        setPermissions((prev) =>
+          prev.map((p) => (p.id === e.record.id ? { ...p, ...e.record } : p)),
+        )
+      } else if (e.action === 'delete') {
+        setPermissions((prev) => prev.filter((p) => p.id !== e.record.id))
+      }
+    },
+    Boolean(user) && role === 'ADM',
+  )
 
   // Escuta novas importações para atualizar a lista de datas
   useRealtime('imported_files', () => {
