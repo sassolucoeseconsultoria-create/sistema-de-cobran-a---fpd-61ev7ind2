@@ -515,6 +515,64 @@ export async function parseBatchXlsxFile(
  * 4. Upserts vendor consolidations in 'vendor_consolidations'
  * 5. Inserts analytical lines into 'movel' or 'residencial'
  */
+
+type AuthStoreLike = {
+  token: string
+  isValid: boolean
+  record?: { role?: string; id?: string } | null
+  model?: { role?: string; id?: string } | null
+}
+
+const readAuthRole = (): string => {
+  const auth = pb.authStore as unknown as AuthStoreLike
+  return auth.record?.role || auth.model?.role || ''
+}
+
+/**
+ * Garante que a sessão usada pela importação em lote esteja válida, RENOVADA
+ * e carregando o papel ADM.
+ *
+ * Por que isto existe: a createRule de vendor_consolidations (migração 0088) é
+ * `@request.auth.id != '' && @request.auth.role = 'ADM'` e o PocketBase devolve
+ * 400 "Failed to create record." para QUALQUER createRule não satisfeita —
+ * inclusive quando o token está expirado, ausente ou sem o papel ADM. Sem esta
+ * verificação, um token dessincronizado produzia milhares de 400 seguidos
+ * durante o lote (padrão visto nos logs do backend). O authRefresh reemite o
+ * token com o papel atual do usuário gravado no banco, corrigindo também
+ * sessões salvas antes de o papel existir/atualizar.
+ */
+export async function ensureAdminSessionForImport(): Promise<void> {
+  const auth = pb.authStore as unknown as AuthStoreLike
+
+  if (!auth.isValid || !auth.token) {
+    throw new Error('Sessão expirada: faça login novamente para importar.')
+  }
+
+  try {
+    // Renova o token e o modelo do usuário (traz o papel atual do banco).
+    await pb.collection('users').authRefresh()
+  } catch (err) {
+    const status = (err as { status?: number }).status
+    if (status === 401 || status === 403 || status === 404) {
+      throw new Error(
+        'Sua sessão expirou ou não é mais válida. Faça login novamente para importar.',
+      )
+    }
+    // Falha pontual de rede no refresh: segue com a sessão atual se ela já é ADM.
+    if (readAuthRole() !== 'ADM') {
+      throw new Error(
+        'Não foi possível validar a sessão com o perfil ADM. Faça login novamente para importar.',
+      )
+    }
+  }
+
+  if (readAuthRole() !== 'ADM') {
+    throw new Error(
+      'Sua sessão não está carregando o perfil ADM necessário para importar. Faça login novamente com um usuário ADM.',
+    )
+  }
+}
+
 export async function executeBatchImport(
   parsed: ParsedBatchData,
   referenceDate: string,
@@ -527,6 +585,9 @@ export async function executeBatchImport(
   totalAnalyticalInserted: number
   totalLinhasSemLojaIdentificada?: number
 }> {
+  onProgress?.('Validando sessão...', 3)
+  await ensureAdminSessionForImport()
+
   let refDate = (referenceDate || '').trim()
   if (!refDate) {
     try {

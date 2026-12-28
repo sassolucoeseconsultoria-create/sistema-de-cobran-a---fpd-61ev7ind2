@@ -72,7 +72,7 @@ import { FPD_STATUSES, type StoreRecord } from '@/types/fpd'
 import { useAuth } from '@/contexts/AuthContext'
 import { useUserStoreAccess } from '@/hooks/useUserStoreAccess'
 import { getErrorMessage, getImportActionErrorMessage } from '@/lib/pocketbase/errors'
-import pb from '@/lib/pocketbase/client'
+import pb, { handleSessionExpired } from '@/lib/pocketbase/client'
 import { applyMonthYearMask, isValidDateMMAAAA } from '@/lib/clientFormatters'
 import {
   extractMovelDeduplicationKey,
@@ -997,6 +997,18 @@ export const Importar: React.FC = () => {
         description: friendlyMsg,
         variant: 'destructive',
       })
+
+      // Sessão sem papel ADM válido: encerra a sessão local e manda ao login
+      // com aviso, em vez de deixar o usuário tentar de novo em vão.
+      const isSessionProblem =
+        friendlyMsg.includes('Faça login novamente') ||
+        friendlyMsg.includes('Sessão expirada') ||
+        friendlyMsg.includes('perfil ADM')
+      if (isSessionProblem) {
+        handleSessionExpired(friendlyMsg)
+        navigate('/login')
+        return
+      }
     } finally {
       setIsExecutingBatch(false)
     }
