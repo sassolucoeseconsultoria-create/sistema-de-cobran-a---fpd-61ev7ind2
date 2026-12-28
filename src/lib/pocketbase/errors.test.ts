@@ -348,6 +348,28 @@ describe('getImportActionErrorMessage', () => {
     expect(msg).not.toContain('Something went wrong')
   })
 
+  it('traduz 400 genérico do servidor ("Something went wrong while processing your request.")', () => {
+    const error = new ClientResponseError({
+      status: 400,
+      response: { message: 'Something went wrong while processing your request.' },
+    })
+    const msg = getImportActionErrorMessage(error)
+    expect(msg).toContain('O servidor não conseguiu processar a gravação')
+    expect(msg).toContain('erro 400')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
+  it('traduz texto cru de proxy kill em Error puro (mensagem da parte já montada)', () => {
+    const msg = getImportActionErrorMessage(
+      new Error(
+        'Falha na parte 3 de 8 da gravação (Móvel) — Motivo: Something went wrong while processing your request.',
+      ),
+    )
+    expect(msg).toContain('Falha na parte 3 de 8')
+    expect(msg).toContain('O servidor não conseguiu processar a gravação')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
   it('mantém mensagem de negócio intacta (não é erro de rede)', () => {
     const msg = getImportActionErrorMessage(new Error('Falha na parte 2 de 5 da gravação (Móvel)'))
     expect(msg).toBe('Falha na parte 2 de 5 da gravação (Móvel)')

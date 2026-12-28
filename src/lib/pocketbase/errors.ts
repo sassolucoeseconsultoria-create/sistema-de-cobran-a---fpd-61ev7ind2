@@ -34,6 +34,17 @@ export function getErrorMessage(error: unknown): string {
  * validação quanto para regra de acesso falha — aqui traduzimos o motivo real
  * em vez de mostrar o texto cru/genérico do SDK.
  */
+/** Texto cru devolvido pelo PocketBase/proxy em falhas 400 genéricas e kills de ~30s. */
+const GENERIC_SERVER_ERROR_PATTERN = /something went wrong|while processing your request/i
+
+function translateGenericServerError(status: number): string {
+  const codigo = status > 0 ? ` (erro ${status} no processamento)` : ''
+  return (
+    `O servidor não conseguiu processar a gravação${codigo}. ` +
+    `A operação pode ter demorado demais no servidor — aguarde um instante e tente novamente.`
+  )
+}
+
 export function getImportActionErrorMessage(error: unknown): string {
   if (!(error instanceof ClientResponseError)) {
     const rawMsg = error instanceof Error ? error.message.trim() : ''
@@ -54,6 +65,9 @@ export function getImportActionErrorMessage(error: unknown): string {
         lower.includes('tempo limite')
       ) {
         return 'O servidor demorou demais para responder (tempo limite). O processo pode continuar pesado no momento — aguarde um instante e tente novamente.'
+      }
+      if (GENERIC_SERVER_ERROR_PATTERN.test(rawMsg)) {
+        return translateGenericServerError(0)
       }
       return rawMsg
     }
@@ -115,6 +129,9 @@ export function getImportActionErrorMessage(error: unknown): string {
       }
       return 'O servidor recusou a gravação: a sessão atual não tem permissão para gravar (requer perfil ADM com login recente) ou há dados inválidos na planilha. Faça login novamente com um usuário ADM e tente de novo.'
     }
+    if (GENERIC_SERVER_ERROR_PATTERN.test(detail)) {
+      return translateGenericServerError(error.status)
+    }
     return detail
   }
 
@@ -122,5 +139,9 @@ export function getImportActionErrorMessage(error: unknown): string {
     return 'Registro de destino não encontrado no servidor (pode ter sido removido por outro processo). Tente novamente.'
   }
 
-  return detail || error.message || 'Erro inesperado ao gravar a importação.'
+  const fallback = detail || error.message || ''
+  if (fallback && GENERIC_SERVER_ERROR_PATTERN.test(fallback)) {
+    return translateGenericServerError(error.status)
+  }
+  return fallback || 'Erro inesperado ao gravar a importação.'
 }

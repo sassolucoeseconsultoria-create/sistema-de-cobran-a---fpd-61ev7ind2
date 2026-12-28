@@ -31,6 +31,7 @@ import {
 } from '@/services/relacionamentoService'
 import { executeWithRateLimitRetry, sleep } from '@/lib/pocketbase/rateLimiter'
 import { applyVendorStoreRedirects } from '@/lib/vendorStoreRedirects'
+import { getImportActionErrorMessage } from '@/lib/pocketbase/errors'
 
 export type BatchImportType = 'movel' | 'residencial'
 
@@ -583,7 +584,10 @@ export async function ensureAdminSessionForImport(): Promise<void> {
 
 type BatchRouteItem = MovelInsertItem | ResidencialInsertItem
 
-const BATCH_CHUNK_SIZE = 200
+// Partes menores = requisições mais curtas. O proxy mata requisições com
+// ~30s sem resposta com um 400 genérico ("Something went wrong..."), então
+// 200 linhas por parte estourava o limite; 50 mantém cada POST bem abaixo dele.
+const BATCH_CHUNK_SIZE = 50
 
 type BatchRouteResponse = {
   inserted?: number
@@ -623,10 +627,9 @@ async function sendBatchToServer(
       // deduplicação por chave de negócio + data_referencia cobre o reenvio).
       const partNo = Math.floor(start / BATCH_CHUNK_SIZE) + 1
       const totalParts = Math.ceil(items.length / BATCH_CHUNK_SIZE)
-      const motivo =
-        chunkErr instanceof Error && chunkErr.message?.trim()
-          ? chunkErr.message
-          : 'Falha de conexão com o servidor.'
+      // O motivo também passa pelo tradutor: nunca devolve o texto cru do
+      // servidor/proxy ("Something went wrong...") para a tela.
+      const motivo = getImportActionErrorMessage(chunkErr)
       throw new Error(
         `Falha na parte ${partNo} de ${totalParts} da gravação (${label}) — ` +
           `as partes anteriores foram gravadas com sucesso e a parte que falhou não foi gravada. ` +
