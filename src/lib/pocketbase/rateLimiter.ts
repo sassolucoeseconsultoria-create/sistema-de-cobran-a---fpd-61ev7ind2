@@ -16,6 +16,33 @@ export interface RateLimitRetryOptions {
   onThrottled?: (retryCount: number, delayMs: number) => void
 }
 
+/**
+ * Detecta falha de rede SEM resposta HTTP ("TypeError: Failed to fetch",
+ * NetworkError, Load failed, ou ClientResponseError com status 0 — conexão
+ * derrubada pelo proxy/servidor). Essas falhas costumam ser transientes:
+ * repetir a requisição idempotente resolve sem interromper a importação.
+ */
+export function isNetworkError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const errObj = err as {
+    status?: number
+    message?: string
+    originalError?: { message?: string; name?: string } | null
+  }
+  const cause = `${errObj.message || ''} ${errObj.originalError?.message || ''} ${
+    errObj.originalError?.name || ''
+  }`
+    .toLowerCase()
+    .trim()
+  return (
+    cause.includes('failed to fetch') ||
+    cause.includes('networkerror') ||
+    cause.includes('network request failed') ||
+    cause.includes('load failed') ||
+    errObj.status === 0
+  )
+}
+
 export function isRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
   const errObj = err as {
@@ -84,7 +111,12 @@ export async function executeWithRateLimitRetry<T>(
     try {
       return await action()
     } catch (err: unknown) {
-      if (isRateLimitError(err) && attempt < maxRetries) {
+      const isNetwork = isNetworkError(err)
+      // Falhas de rede têm limite próprio (menor): a conexão caiu sem resposta,
+      // então cada tentativa custa segundos — 3 bastam para cobrir uma queda
+      // momentânea do proxy/servidor sem travar a importação.
+      const allowedRetries = isNetwork ? Math.min(maxRetries, 3) : maxRetries
+      if ((isRateLimitError(err) || isNetwork) && attempt < allowedRetries) {
         attempt++
         const retryAfterMs = extractRetryAfterMs(err)
         const jitter = Math.floor(Math.random() * 200)
@@ -102,7 +134,7 @@ export async function executeWithRateLimitRetry<T>(
         }
 
         console.warn(
-          `[RateLimiter] HTTP 429 detectado. Tentativa ${attempt} de ${maxRetries}. Aguardando ${waitTime}ms...`,
+          `[RateLimiter] ${isNetwork ? 'Falha de rede (sem resposta)' : 'HTTP 429'} detectado. Tentativa ${attempt} de ${allowedRetries}. Aguardando ${waitTime}ms...`,
         )
         await sleep(waitTime)
         currentDelay = Math.min(currentDelay * 2, maxBackoffMs)

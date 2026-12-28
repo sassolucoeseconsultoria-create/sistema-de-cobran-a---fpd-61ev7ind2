@@ -29,7 +29,7 @@ import {
   type MovelInsertItem,
   type ResidencialInsertItem,
 } from '@/services/relacionamentoService'
-import { executeWithRateLimitRetry, sleep } from '@/lib/pocketbase/rateLimiter'
+import { executeWithRateLimitRetry, isNetworkError, sleep } from '@/lib/pocketbase/rateLimiter'
 import { applyVendorStoreRedirects } from '@/lib/vendorStoreRedirects'
 import { getImportActionErrorMessage } from '@/lib/pocketbase/errors'
 
@@ -84,6 +84,34 @@ export function markBatchImportEnd(): void {
 /** Indica se uma importação em lote está em andamento agora. */
 export function isBatchImportInProgress(): boolean {
   return batchImportInProgress
+}
+
+/**
+ * Executa uma gravação unitária do lote com repetição para falhas TRANSIENTES
+ * de rede (conexão derrubada sem resposta — "Failed to fetch", status 0).
+ * A gravação é idempotente (dedupe por chave de negócio + data_referencia no
+ * servidor; saveImportedFile/saveFpdRecord fazem upsert por chave), então
+ * repetir nunca duplica. Repetir aqui é o que mantém a importação viva quando
+ * o proxy/servidor mata uma conexão isolada — antes, qualquer queda abortava
+ * a importação inteira.
+ */
+async function withImportRetry<T>(action: () => Promise<T>): Promise<T> {
+  const maxAttempts = 3
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await executeWithRateLimitRetry(action)
+    } catch (err) {
+      lastErr = err
+      if (attempt < maxAttempts && isNetworkError(err)) {
+        // Backoff curto e fixo: dá tempo de o proxy/servidor reabrir a conexão.
+        await sleep(750 * attempt)
+        continue
+      }
+      throw err
+    }
+  }
+  throw lastErr
 }
 
 /**
@@ -588,6 +616,9 @@ type BatchRouteItem = MovelInsertItem | ResidencialInsertItem
 // ~30s sem resposta com um 400 genérico ("Something went wrong..."), então
 // 200 linhas por parte estourava o limite; 50 mantém cada POST bem abaixo dele.
 const BATCH_CHUNK_SIZE = 50
+// Pausa entre partes consecutivas (ms): espaça as gravações para o servidor
+// acompanhar sem saturar (e sem derrubar conexões).
+const BATCH_PART_PACING_MS = 150
 
 type BatchRouteResponse = {
   inserted?: number
@@ -607,11 +638,18 @@ async function sendBatchToServer(
 ): Promise<number> {
   let inserted = 0
   const label = type === 'movel' ? 'Móvel' : 'Residencial'
+  const totalParts = Math.ceil(items.length / BATCH_CHUNK_SIZE) || 1
   for (let start = 0; start < items.length; start += BATCH_CHUNK_SIZE) {
+    const partNo = Math.floor(start / BATCH_CHUNK_SIZE) + 1
     const chunk = items.slice(start, start + BATCH_CHUNK_SIZE)
     let res: BatchRouteResponse | undefined
     try {
-      res = await executeWithRateLimitRetry(() =>
+      // Pequena pausa entre partes: mantém cada POST curto e evita rajada
+      // contínua (o proxy satura e derruba a conexão com "Failed to fetch").
+      if (start > 0) {
+        await sleep(BATCH_PART_PACING_MS)
+      }
+      res = await withImportRetry(() =>
         pb.send<BatchRouteResponse>(`/backend/v1/custom/${type}/batch`, {
           method: 'POST',
           body: { items: chunk },
@@ -625,8 +663,6 @@ async function sendBatchToServer(
       // foi gravado — as anteriores (concluídas) permanecem. Uma nova tentativa
       // refaz apenas a partir da parte que falhou, sem duplicar linhas (a
       // deduplicação por chave de negócio + data_referencia cobre o reenvio).
-      const partNo = Math.floor(start / BATCH_CHUNK_SIZE) + 1
-      const totalParts = Math.ceil(items.length / BATCH_CHUNK_SIZE)
       // O motivo também passa pelo tradutor: nunca devolve o texto cru do
       // servidor/proxy ("Something went wrong...") para a tela.
       const motivo = getImportActionErrorMessage(chunkErr)
