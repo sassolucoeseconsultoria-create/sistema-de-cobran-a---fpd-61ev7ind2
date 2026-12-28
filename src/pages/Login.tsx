@@ -84,11 +84,21 @@ export const Login: React.FC = () => {
         targetDestination = '/'
       }
 
+      // Nunca devolver ao próprio /login (evita o ciclo "logou e continua na tela de login").
+      if (/^\/login(\/|$|\?)/.test(targetDestination)) {
+        targetDestination = '/'
+      }
+
       navigate(targetDestination, { replace: true })
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
+      console.error('Falha no login:', err)
       if (msg.includes('400') || msg.includes('Failed to authenticate')) {
         setError('E-mail ou senha incorretos. Verifique suas credenciais.')
+      } else if (msg.includes('AUTH_SESSION_NOT_STORED')) {
+        setError(
+          'Login aceito pelo servidor, mas a sessão não pôde ser salva neste navegador. Verifique se o armazenamento local está habilitado e tente novamente.',
+        )
       } else {
         setError('Erro ao autenticar. Tente novamente.')
       }

@@ -98,7 +98,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [])
 
   const login = async (email: string, pass: string) => {
-    await pb.collection('users').authWithPassword(email.trim(), pass)
+    const res = await pb.collection('users').authWithPassword(email.trim(), pass)
+    // Sessão gravada no authStore: se não estiver válida, o login não pode ser
+    // considerado concluído (senão a rota protegida devolve silenciosamente ao /login).
+    if (!pb.authStore.isValid) {
+      throw new Error('AUTH_SESSION_NOT_STORED: a sessão não foi gravada após o login.')
+    }
+    // Atualiza o estado diretamente com a resposta do login, sem depender só do
+    // listener onChange: o ProtectedRoute decide pelo `user` do contexto.
+    setToken(pb.authStore.token)
+    setUser((res.record ?? pb.authStore.record) as User | null)
     storeSessionPassword(pass)
   }
 
