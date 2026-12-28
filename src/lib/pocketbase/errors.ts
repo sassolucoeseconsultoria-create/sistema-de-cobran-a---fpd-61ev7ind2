@@ -36,7 +36,20 @@ export function getErrorMessage(error: unknown): string {
  */
 export function getImportActionErrorMessage(error: unknown): string {
   if (!(error instanceof ClientResponseError)) {
-    return error instanceof Error ? error.message : 'Erro inesperado ao gravar a importação.'
+    if (error instanceof Error && error.message?.trim()) {
+      return error.message
+    }
+    return 'Erro inesperado ao gravar a importação.'
+  }
+
+  // status 0: falha de rede / requisição abortada (sem resposta HTTP do servidor).
+  // O SDK devolve ClientResponseError com status 0 e a causa original em originalError.
+  if (error.status === 0) {
+    const cause =
+      error.originalError instanceof Error && error.originalError.message?.trim()
+        ? error.originalError.message
+        : ''
+    return `Falha de conexão ao gravar os dados. Verifique sua internet e tente novamente.${cause ? ` (${cause})` : ''}`
   }
 
   const detail = getErrorMessage(error)
@@ -51,6 +64,13 @@ export function getImportActionErrorMessage(error: unknown): string {
 
   if (error.status === 400) {
     if (!detail || /^Failed to (create|update) record\.?$/i.test(detail)) {
+      const fields = extractFieldErrors(error)
+      const fieldMsgs = Object.entries(fields)
+        .map(([field, msg]) => `${field}: ${msg}`)
+        .join('; ')
+      if (fieldMsgs) {
+        return `O servidor recusou a gravação por validação de dados — ${fieldMsgs}. Corrija a planilha e tente de novo.`
+      }
       return 'O servidor recusou a gravação: a sessão atual não tem permissão para gravar (requer perfil ADM com login recente) ou há dados inválidos na planilha. Faça login novamente com um usuário ADM e tente de novo.'
     }
     return detail
