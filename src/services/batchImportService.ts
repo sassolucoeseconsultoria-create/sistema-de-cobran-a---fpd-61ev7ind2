@@ -622,6 +622,7 @@ const BATCH_PART_PACING_MS = 150
 
 type BatchRouteResponse = {
   inserted?: number
+  updated?: number
   errors?: string[]
 }
 
@@ -629,7 +630,9 @@ type BatchRouteResponse = {
  * Grava as linhas analíticas em lote via rota server-side
  * (/backend/v1/custom/{movel,residencial}/batch). O hook exige sessão ADM,
  * grava em transação, ignora linhas sem ocorrência e aborta no primeiro erro,
- * devolvendo { inserted, errors }.
+ * devolvendo { inserted, updated, errors }. A gravação é UPSERT pela chave
+ * UNIQUE (arquivo, linha): linha já existente (reenvio do mesmo arquivo) é
+ * ATUALIZADA — nunca viola o índice único ("Value must be unique").
  */
 async function sendBatchToServer(
   type: 'movel' | 'residencial',
@@ -672,7 +675,9 @@ async function sendBatchToServer(
           `Você pode tentar novamente sem duplicar dados. Motivo: ${motivo}`,
       )
     }
-    inserted += res?.inserted ?? chunk.length
+    // O hook grava com upsert pela chave UNIQUE (arquivo, linha): linhas já
+    // existentes são ATUALIZADAS, não inseridas — ambas contam como gravadas.
+    inserted += res ? (res.inserted ?? 0) + (res.updated ?? 0) : chunk.length
     const done = Math.min(start + chunk.length, items.length)
     const pct = 35 + Math.round((done / (items.length || 1)) * 30)
     onProgress?.(`Gravando ${label}: ${done}/${items.length}`, Math.min(65, pct))
