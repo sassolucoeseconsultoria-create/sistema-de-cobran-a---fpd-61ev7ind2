@@ -24,8 +24,6 @@ import {
   fetchStores,
 } from '@/services/fpdService'
 import {
-  insertMovelBatch,
-  insertResidencialBatch,
   deduplicateMovelBatchItems,
   deduplicateResidencialBatchItems,
   type MovelInsertItem,
@@ -68,6 +66,23 @@ export interface ParsedBatchData {
 
 export interface BatchImportProgressCallback {
   (step: string, percent: number): void
+}
+
+let batchImportInProgress = false
+
+/** Marca o início de uma importação em lote (pausa refetches caros no painel). */
+export function markBatchImportStart(): void {
+  batchImportInProgress = true
+}
+
+/** Marca o fim de uma importação em lote (sucesso ou falha). */
+export function markBatchImportEnd(): void {
+  batchImportInProgress = false
+}
+
+/** Indica se uma importação em lote está em andamento agora. */
+export function isBatchImportInProgress(): boolean {
+  return batchImportInProgress
 }
 
 /**
@@ -566,6 +581,47 @@ export async function ensureAdminSessionForImport(): Promise<void> {
   }
 }
 
+type BatchRouteItem = MovelInsertItem | ResidencialInsertItem
+
+const BATCH_CHUNK_SIZE = 500
+
+type BatchRouteResponse = {
+  inserted?: number
+  errors?: string[]
+}
+
+/**
+ * Grava as linhas analíticas em lote via rota server-side
+ * (/backend/v1/custom/{movel,residencial}/batch). O hook exige sessão ADM,
+ * grava em transação, ignora linhas sem ocorrência e aborta no primeiro erro,
+ * devolvendo { inserted, errors }.
+ */
+async function sendBatchToServer(
+  type: 'movel' | 'residencial',
+  items: BatchRouteItem[],
+  onProgress?: BatchImportProgressCallback,
+): Promise<number> {
+  let inserted = 0
+  const label = type === 'movel' ? 'Móvel' : 'Residencial'
+  for (let start = 0; start < items.length; start += BATCH_CHUNK_SIZE) {
+    const chunk = items.slice(start, start + BATCH_CHUNK_SIZE)
+    const res = await executeWithRateLimitRetry(() =>
+      pb.send<BatchRouteResponse>(`/backend/v1/custom/${type}/batch`, {
+        method: 'POST',
+        body: { items: chunk },
+      }),
+    )
+    if (res && Array.isArray(res.errors) && res.errors.length > 0) {
+      throw new Error(`Falha ao gravar ${label}: ${res.errors.join(' | ')}`)
+    }
+    inserted += res?.inserted ?? chunk.length
+    const done = Math.min(start + chunk.length, items.length)
+    const pct = 35 + Math.round((done / (items.length || 1)) * 30)
+    onProgress?.(`Gravando ${label}: ${done}/${items.length}`, Math.min(65, pct))
+  }
+  return inserted
+}
+
 export async function executeBatchImport(
   parsed: ParsedBatchData,
   referenceDate: string,
@@ -690,10 +746,7 @@ export async function executeBatchImport(
     })
 
     const dedupedMovel = deduplicateMovelBatchItems(movelItems)
-    totalAnalyticalInserted = await insertMovelBatch(dedupedMovel, (inserted, total) => {
-      const pct = 35 + Math.round((inserted / (total || 1)) * 30)
-      onProgress?.(`Gravando Móvel: ${inserted}/${total}`, Math.min(65, pct))
-    })
+    totalAnalyticalInserted = await sendBatchToServer('movel', dedupedMovel, onProgress)
   } else {
     // Resolver loja canônica default do lote caso venha vazia em alguma linha
     const defaultBatchStore =
@@ -728,66 +781,51 @@ export async function executeBatchImport(
     })
 
     const dedupedRes = deduplicateResidencialBatchItems(resItems)
-    totalAnalyticalInserted = await insertResidencialBatch(dedupedRes, (inserted, total) => {
-      const pct = 35 + Math.round((inserted / (total || 1)) * 30)
-      onProgress?.(`Gravando Residencial: ${inserted}/${total}`, Math.min(65, pct))
-    })
+    totalAnalyticalInserted = await sendBatchToServer('residencial', dedupedRes, onProgress)
   }
 
-  // 4. Leitura COMPLETA de todas as linhas da referência no banco com getFullList (paginação total, batch 2000)
-  // Deduplicação pelas chaves canônicas do sistema e agrupamento em memória por loja e vendedor.
-  onProgress?.('Lendo todas as linhas da referência para consolidação completa...', 70)
+  // 4. Consolidação SERVER-SIDE: UMA chamada reconstrói vendor_consolidations
+  // da referência e devolve os totais agregados por loja — o navegador NUNCA
+  // baixa as linhas de movel/residencial (getFullList de 35-40s) e NUNCA grava
+  // vendor_consolidations linha a linha.
+  onProgress?.('Consolidando no servidor (ranking + totais por loja)...', 70)
 
-  const escapedRef = refDate.replace(/"/g, '\\"')
-  const [allDbMovel, allDbRes] = await Promise.all([
-    pb.collection('movel').getFullList<{
-      id: string
-      loja?: string
-      vendedor?: string
-      ocorrencias?: string
-      dados?: Record<string, unknown>
-    }>({
-      filter: `data_referencia = "${escapedRef}"`,
-      fields: 'id,loja,vendedor,ocorrencias,dados',
-      batch: 2000,
-      requestKey: null,
-    }),
-    pb.collection('residencial').getFullList<{
-      id: string
-      loja?: string
-      vendedor?: string
-      ocorrencias?: string
-      nr_contrato?: string
-      dados?: Record<string, unknown>
-      typedFields?: Record<string, string>
-    }>({
-      filter: `data_referencia = "${escapedRef}"`,
-      fields: 'id,loja,vendedor,ocorrencias,nr_contrato,dados,typedFields',
-      batch: 2000,
-      requestKey: null,
-    }),
-  ])
+  type BatchRebuildStoreAgg = {
+    loja?: string
+    total_linhas?: number
+    fatura_paga?: number
+    envio_fatura?: number
+    promessa_pagto?: number
+    sem_contato?: number
+    cancelados?: number
+    pendente?: number
+    contato_realizado?: number
+    nao_tratados?: number
+    outros?: number
+  }
+  type BatchRebuildResponse = {
+    deleted?: number
+    saved?: number
+    totalLinhasLidas?: number
+    stores?: BatchRebuildStoreAgg[]
+  }
 
-  // Deduplicação canônica (célula vazia / chave não extraível ignorada)
-  const seenMovelKeys = new Set<string>()
-  const uniqueMovel = allDbMovel.filter((m) => {
-    const key = extractMovelDeduplicationKey(m)
-    if (!key) return false
-    if (seenMovelKeys.has(key)) return false
-    seenMovelKeys.add(key)
-    return true
-  })
+  const rebuildRes = await pb.send<BatchRebuildResponse>(
+    '/backend/v1/custom/vendor_consolidations/rebuild',
+    {
+      method: 'POST',
+      body: { dataReferencia: refDate },
+    },
+  )
+  const totalVendorSaved = rebuildRes?.saved ?? 0
+  const rebuildStores = Array.isArray(rebuildRes?.stores) ? rebuildRes.stores : []
 
-  const seenResKeys = new Set<string>()
-  const uniqueRes = allDbRes.filter((r) => {
-    const key = extractResidencialDeduplicationKey(r)
-    if (!key) return false
-    if (seenResKeys.has(key)) return false
-    seenResKeys.add(key)
-    return true
-  })
+  // 5. Gravar fpd_records para TODAS as lojas presentes na data_referencia,
+  // usando os totais agregados PELO SERVIDOR na rota de reconstrução
+  // (o navegador não baixa nenhuma linha de movel/residencial).
+  onProgress?.('Consolidando totais de todas as lojas da referência (fpd_records)...', 85)
+  let totalFpdUpdated = 0
 
-  // Agrupamento em memória de TODAS as lojas presentes na referência
   type AggStoreData = {
     canonicalLojaName: string
     storeId: string
@@ -803,139 +841,62 @@ export async function executeBatchImport(
     outros: number
   }
 
-  const storeAggMap = new Map<string, AggStoreData>()
-  const allDedupedVendorLines: ParsedVendorLine[] = []
+  // O servidor agrega pela loja BRUTA da linha; aqui resolvemos o id/canônico
+  // (criando loja faltante) e mesclamos grafias diferentes da mesma loja.
+  const consolidatedMap = new Map<string, AggStoreData>()
+  for (const agg of rebuildStores) {
+    const rawLoja = (agg.loja || '').trim()
+    if (!rawLoja) continue
 
-  const processUnifiedRow = (row: { loja?: string; vendedor?: string; ocorrencias?: string }) => {
-    const rawLoja = (row.loja || '').trim()
-    const rawVendedor = (row.vendedor || '').trim() || 'NÃO INFORMADO'
-    const normVendedor = normalizeText(rawVendedor)
-    const normLoja = normalizeText(rawLoja)
-
-    if (
-      (normVendedor === 'vendedor' && normLoja === 'loja') ||
-      (normVendedor === 'vendedor' && !rawLoja) ||
-      (normVendedor === 'vendedor' && normLoja === 'vendedor')
-    ) {
-      return
-    }
-
-    // Regra canônica: linha sem coluna de loja ou não reconhecida é IGNORADA para agregação por loja
-    if (!rawLoja) {
-      return
-    }
-
-    const matchedStore = matchStore(rawLoja, currentStoresList)
-    if (!matchedStore) {
-      return
-    }
-
-    const canonicalName = matchedStore.name.toUpperCase()
-    const storeId = matchedStore.id
-
-    const rawSt = row.ocorrencias || ''
-    const cat =
-      classifyStatusCell(rawSt) ||
-      classifyRow([normalizeText(rawSt)]) ||
-      classifyRow([rawSt]) ||
-      'nao_tratados'
-
-    let sAgg = storeAggMap.get(canonicalName)
-    if (!sAgg) {
-      sAgg = {
-        canonicalLojaName: canonicalName,
-        storeId,
-        total_linhas: 0,
-        fatura_paga: 0,
-        envio_fatura: 0,
-        promessa_pagto: 0,
-        sem_contato: 0,
-        cancelados: 0,
-        pendente: 0,
-        contato_realizado: 0,
-        nao_tratados: 0,
-        outros: 0,
+    let matched = matchStore(rawLoja, currentStoresList)
+    if (!matched) {
+      try {
+        const created = await executeWithRateLimitRetry(() =>
+          createStore({ name: rawLoja.trim().toUpperCase() }),
+        )
+        matched = created
+        currentStoresList.push(created)
+      } catch {
+        const live = await fetchStores()
+        currentStoresList = live.length > 0 ? live : currentStoresList
+        matched = matchStore(rawLoja, currentStoresList) || undefined
       }
-      storeAggMap.set(canonicalName, sAgg)
+    }
+    if (!matched) continue
+
+    const existing = consolidatedMap.get(matched.id)
+    if (existing) {
+      existing.total_linhas += agg.total_linhas || 0
+      existing.fatura_paga += agg.fatura_paga || 0
+      existing.envio_fatura += agg.envio_fatura || 0
+      existing.promessa_pagto += agg.promessa_pagto || 0
+      existing.sem_contato += agg.sem_contato || 0
+      existing.cancelados += agg.cancelados || 0
+      existing.pendente += agg.pendente || 0
+      existing.contato_realizado += agg.contato_realizado || 0
+      existing.nao_tratados += agg.nao_tratados || 0
+      existing.outros += agg.outros || 0
+      continue
     }
 
-    sAgg.total_linhas++
-    sAgg[cat]++
-
-    allDedupedVendorLines.push({
-      loja: canonicalName,
-      vendedor: rawVendedor === 'VENDEDOR' ? 'NÃO INFORMADO' : rawVendedor,
-      status: cat,
-      quantidade: 1,
+    consolidatedMap.set(matched.id, {
+      canonicalLojaName: matched.name.toUpperCase(),
+      storeId: matched.id,
+      total_linhas: agg.total_linhas || 0,
+      fatura_paga: agg.fatura_paga || 0,
+      envio_fatura: agg.envio_fatura || 0,
+      promessa_pagto: agg.promessa_pagto || 0,
+      sem_contato: agg.sem_contato || 0,
+      cancelados: agg.cancelados || 0,
+      pendente: agg.pendente || 0,
+      contato_realizado: agg.contato_realizado || 0,
+      nao_tratados: agg.nao_tratados || 0,
+      outros: agg.outros || 0,
     })
+    storeIdMap.set(matched.name.trim().toUpperCase(), matched.id)
   }
 
-  for (const m of uniqueMovel) {
-    processUnifiedRow(m)
-  }
-  for (const r of uniqueRes) {
-    processUnifiedRow(r)
-  }
-
-  // 5. Gravar vendor_consolidations para a referência
-  onProgress?.('Atualizando ranking de vendedores (vendor_consolidations)...', 78)
-  let totalVendorSaved = 0
-  try {
-    const oldVendors = await pb.collection('vendor_consolidations').getFullList<{ id: string }>({
-      filter: `data_referencia = "${escapedRef}"`,
-      fields: 'id',
-      batch: 2000,
-      requestKey: null,
-    })
-    for (const ov of oldVendors) {
-      await executeWithRateLimitRetry(() => pb.collection('vendor_consolidations').delete(ov.id))
-    }
-
-    if (allDedupedVendorLines.length > 0) {
-      totalVendorSaved = await saveVendorConsolidationsFromLines(
-        allDedupedVendorLines,
-        refDate,
-        currentStoresList,
-      )
-    }
-  } catch (vendorRecalcErr) {
-    console.warn(
-      '[batchImportService] Aviso ao recalcular vendor_consolidations deduplicados:',
-      vendorRecalcErr,
-    )
-  }
-
-  // 6. Gravar fpd_records para TODAS as lojas presentes na data_referencia
-  onProgress?.('Consolidando totais de todas as lojas da referência (fpd_records)...', 85)
-  let totalFpdUpdated = 0
-
-  // Se houver lojas novas que não possuam storeId, criar ou resolver
-  for (const [canonicalName, sAgg] of storeAggMap.entries()) {
-    if (!sAgg.storeId) {
-      let matched = matchStore(canonicalName, currentStoresList)
-      if (!matched) {
-        try {
-          const created = await executeWithRateLimitRetry(() =>
-            createStore({ name: canonicalName.trim().toUpperCase() }),
-          )
-          matched = created
-          currentStoresList.push(created)
-        } catch {
-          const live = await fetchStores()
-          currentStoresList = live.length > 0 ? live : currentStoresList
-          matched = matchStore(canonicalName, currentStoresList) || undefined
-        }
-      }
-      if (matched) {
-        sAgg.storeId = matched.id
-        storeIdMap.set(canonicalName, matched.id)
-      }
-    }
-  }
-
-  // Obter fpd_records já existentes para esta referência a fim de zerar lojas que não tenham mais clientes
-  // ou atualizar pontualmente sem inconsistência
-  const allStoresToConsolidate = Array.from(storeAggMap.values())
+  const allStoresToConsolidate = Array.from(consolidatedMap.values())
   for (let idx = 0; idx < allStoresToConsolidate.length; idx++) {
     const sAgg = allStoresToConsolidate[idx]
     if (!sAgg.storeId) continue
