@@ -4,7 +4,6 @@ import {
   findStatusColumnIndex,
   findValidatedStatusColumnIndex,
   classifyStatusCell,
-  classifyRow,
   extractRowQuantity,
   isHeaderOrTotalRow,
   normalizeText,
@@ -15,20 +14,14 @@ import {
   type ParsedAnalyticalRow,
   type ParsedAnalyticalSheetData,
 } from '@/lib/analyticalImportParser'
-import {
-  extractMovelDeduplicationKey,
-  extractResidencialDeduplicationKey,
-} from '@/lib/clientDeduplication'
 import { pb } from '@/lib/pocketbase/client'
 import type { FpdStatusKey, ParsedVendorLine, StoreRecord } from '@/types/fpd'
 import {
   matchStore,
   saveFpdRecord,
   saveImportedFile,
-  saveVendorConsolidationsFromLines,
   createStore,
   fetchStores,
-  fetchDistinctReferenceDates,
 } from '@/services/fpdService'
 import {
   insertMovelBatch,
@@ -588,20 +581,13 @@ export async function executeBatchImport(
   onProgress?.('Validando sessão...', 3)
   await ensureAdminSessionForImport()
 
-  let refDate = (referenceDate || '').trim()
+  // O MÊS/ANO é obrigatório e sempre vem da tela (/importar valida MM/AAAA).
+  // NUNCA chamar fetchDistinctReferenceDates aqui: ela faz varredura completa de
+  // movel/residencial (getFullList, 34-40s no servidor) e satura o backend
+  // exatamente durante a gravação do lote.
+  const refDate = (referenceDate || '').trim()
   if (!refDate) {
-    try {
-      const distinctDates = await fetchDistinctReferenceDates()
-      if (distinctDates.length > 0 && distinctDates[0]) {
-        refDate = distinctDates[0].trim()
-      }
-    } catch {
-      // fallback
-    }
-  }
-
-  if (!refDate) {
-    throw new Error('Data de Referência obrigatória não fornecida para a importação em lote.')
+    throw new Error('MÊS/ANO é obrigatório para a importação em lote. Informe no formato MM/AAAA.')
   }
 
   let currentStoresList = [...storesCache]
