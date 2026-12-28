@@ -583,7 +583,7 @@ export async function ensureAdminSessionForImport(): Promise<void> {
 
 type BatchRouteItem = MovelInsertItem | ResidencialInsertItem
 
-const BATCH_CHUNK_SIZE = 500
+const BATCH_CHUNK_SIZE = 200
 
 type BatchRouteResponse = {
   inserted?: number
@@ -605,14 +605,33 @@ async function sendBatchToServer(
   const label = type === 'movel' ? 'Móvel' : 'Residencial'
   for (let start = 0; start < items.length; start += BATCH_CHUNK_SIZE) {
     const chunk = items.slice(start, start + BATCH_CHUNK_SIZE)
-    const res = await executeWithRateLimitRetry(() =>
-      pb.send<BatchRouteResponse>(`/backend/v1/custom/${type}/batch`, {
-        method: 'POST',
-        body: { items: chunk },
-      }),
-    )
-    if (res && Array.isArray(res.errors) && res.errors.length > 0) {
-      throw new Error(`Falha ao gravar ${label}: ${res.errors.join(' | ')}`)
+    let res: BatchRouteResponse | undefined
+    try {
+      res = await executeWithRateLimitRetry(() =>
+        pb.send<BatchRouteResponse>(`/backend/v1/custom/${type}/batch`, {
+          method: 'POST',
+          body: { items: chunk },
+        }),
+      )
+      if (res && Array.isArray(res.errors) && res.errors.length > 0) {
+        throw new Error(res.errors.join(' | '))
+      }
+    } catch (chunkErr) {
+      // Parte N é uma transação atômica no servidor: se falhou, nada da parte
+      // foi gravado — as anteriores (concluídas) permanecem. Uma nova tentativa
+      // refaz apenas a partir da parte que falhou, sem duplicar linhas (a
+      // deduplicação por chave de negócio + data_referencia cobre o reenvio).
+      const partNo = Math.floor(start / BATCH_CHUNK_SIZE) + 1
+      const totalParts = Math.ceil(items.length / BATCH_CHUNK_SIZE)
+      const motivo =
+        chunkErr instanceof Error && chunkErr.message?.trim()
+          ? chunkErr.message
+          : 'Falha de conexão com o servidor.'
+      throw new Error(
+        `Falha na parte ${partNo} de ${totalParts} da gravação (${label}) — ` +
+          `as partes anteriores foram gravadas com sucesso e a parte que falhou não foi gravada. ` +
+          `Você pode tentar novamente sem duplicar dados. Motivo: ${motivo}`,
+      )
     }
     inserted += res?.inserted ?? chunk.length
     const done = Math.min(start + chunk.length, items.length)
@@ -623,6 +642,28 @@ async function sendBatchToServer(
 }
 
 export async function executeBatchImport(
+  parsed: ParsedBatchData,
+  referenceDate: string,
+  storesCache: StoreRecord[],
+  onProgress?: BatchImportProgressCallback,
+): Promise<{
+  storesCount: number
+  totalFpdUpdated: number
+  totalVendorSaved: number
+  totalAnalyticalInserted: number
+  totalLinhasSemLojaIdentificada?: number
+}> {
+  // Pausa os refetches em tempo real (useAllowedReferenceDates) enquanto o lote
+  // grava no servidor — varreduras concorrentes saturavam o backend.
+  markBatchImportStart()
+  try {
+    return await runBatchImport(parsed, referenceDate, storesCache, onProgress)
+  } finally {
+    markBatchImportEnd()
+  }
+}
+
+async function runBatchImport(
   parsed: ParsedBatchData,
   referenceDate: string,
   storesCache: StoreRecord[],

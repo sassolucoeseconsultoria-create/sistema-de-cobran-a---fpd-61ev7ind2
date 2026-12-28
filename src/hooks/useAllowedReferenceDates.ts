@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useAuth } from '@/contexts/AuthContext'
-import { fetchDistinctReferenceDates } from '@/services/fpdService'
+import { fetchDistinctReferenceDates, fetchImportedFiles } from '@/services/fpdService'
+import { isBatchImportInProgress } from '@/services/batchImportService'
 import { normalizeUserRole } from '@/services/configBotoesService'
 import {
   fetchReferenceDatePermissions,
@@ -62,6 +63,11 @@ export interface UseAllowedReferenceDatesResult {
  *   Controle de Apresentação; o campo `adm` do registro é apenas o estado
  *   exibido na tela de controle).
  * - Gerente, Supervisor e Coordenador vêem apenas as referências com flag true (ou default true).
+ *
+ * Performance: a lista de referências NUNCA é recalculada varrendo movel/residencial
+ * (getFullList de 13-30s por página aberta). A varredura acontece UMA vez no load()
+ * inicial; novas importações entram na lista pela varredura leve de imported_files
+ * (data_referencia já conhecida do formulário) ou pelo reload() manual.
  */
 export function useAllowedReferenceDates(): UseAllowedReferenceDatesResult {
   const { user } = useAuth()
@@ -96,11 +102,29 @@ export function useAllowedReferenceDates(): UseAllowedReferenceDatesResult {
     setLoading(false)
   }, [])
 
+  // Atualização LEVA após novas importações: lê apenas imported_files (1 request
+  // paginado) e mescla as datas novas no estado. NUNCA chama
+  // fetchDistinctReferenceDates aqui — a varredura completa de movel/residencial
+  // leva 13-30s por página e, disparada repetidamente em tempo real durante a
+  // importação, saturava o servidor (logs: dezenas de GETs de 30s+ em paralelo).
+  const refreshFromImportedFiles = useCallback(async () => {
+    try {
+      const files = await fetchImportedFiles()
+      const dates = new Set(allReferenceDates)
+      for (const f of files) {
+        const d = (f.reference_date || f.data_referencia || '').trim()
+        if (d) dates.add(d)
+      }
+      setAllReferenceDates(sortReferenceDatesDesc(Array.from(dates)))
+    } catch {
+      // silencioso: a lista atual permanece; reload() manual cobre o caso raro
+    }
+  }, [allReferenceDates])
+
   useEffect(() => {
     load()
   }, [load])
 
-  // Escuta alterações em tempo real nas permissões de datas de referência.
   // Restrita ao ADM logado: para deslogados e demais perfis a assinatura não é criada
   // (o carregamento inicial via load() continua inalterado para o filtro de datas).
   useRealtime<ReferenceDatePermissionRecord>(
@@ -122,11 +146,14 @@ export function useAllowedReferenceDates(): UseAllowedReferenceDatesResult {
     Boolean(user) && role === 'ADM',
   )
 
-  // Escuta novas importações para atualizar a lista de datas
+  // Escuta novas importações para atualizar a lista de datas SEM varrer
+  // movel/residencial: imported_files já traz a data_referencia de cada arquivo
+  // gravado (o mês/ano é informado no formulário de importação). Se uma
+  // importação em lote está em andamento, o refetch é adiado — as varreduras
+  // concorrentes saturavam o servidor e derrubavam o próprio POST do lote.
   useRealtime('imported_files', () => {
-    fetchDistinctReferenceDates()
-      .then(setAllReferenceDates)
-      .catch(() => {})
+    if (isBatchImportInProgress()) return
+    refreshFromImportedFiles()
   })
 
   const allowedReferenceDates = useMemo(() => {

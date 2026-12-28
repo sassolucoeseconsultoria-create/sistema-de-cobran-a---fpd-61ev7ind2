@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { extractFieldErrors, getErrorMessage } from './errors'
+import { extractFieldErrors, getErrorMessage, getImportActionErrorMessage } from './errors'
 import { ClientResponseError } from 'pocketbase'
 import { formatPhoneNumber } from '@/pages/Admin'
 
@@ -301,6 +301,56 @@ describe('getErrorMessage', () => {
     expect(msg).toBe('As senhas digitadas não coincidem.')
     expect(msg).not.toContain('Failed to create record')
     expect(msg).not.toContain('Campo inválido')
+  })
+})
+
+describe('getImportActionErrorMessage', () => {
+  it('traduz falha de rede (status 0, Failed to fetch) em mensagem PT', () => {
+    const error = new ClientResponseError({
+      status: 0,
+      originalError: new TypeError('Failed to fetch'),
+    })
+    const msg = getImportActionErrorMessage(error)
+    expect(msg).toContain('Falha de conexão')
+    expect(msg).toContain('Failed to fetch')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
+  it('distingue timeout de falha de rede (status 0, timeout no originalError)', () => {
+    const error = new ClientResponseError({
+      status: 0,
+      originalError: new Error('Request timed out'),
+    })
+    const msg = getImportActionErrorMessage(error)
+    expect(msg).toContain('tempo limite')
+    expect(msg).not.toContain('internet')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
+  it('distingue abort de falha de rede (status 0, AbortError)', () => {
+    const abortErr = new Error('The operation was aborted')
+    abortErr.name = 'AbortError'
+    const error = new ClientResponseError({ status: 0, originalError: abortErr })
+    const msg = getImportActionErrorMessage(error)
+    expect(msg).toContain('interrompida')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
+  it('traduz TypeError: Failed to fetch que chega como Error puro', () => {
+    const msg = getImportActionErrorMessage(new TypeError('Failed to fetch'))
+    expect(msg).toContain('Falha de conexão')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
+  it('traduz timeout que chega como Error puro', () => {
+    const msg = getImportActionErrorMessage(new Error('The operation timed out'))
+    expect(msg).toContain('tempo limite')
+    expect(msg).not.toContain('Something went wrong')
+  })
+
+  it('mantém mensagem de negócio intacta (não é erro de rede)', () => {
+    const msg = getImportActionErrorMessage(new Error('Falha na parte 2 de 5 da gravação (Móvel)'))
+    expect(msg).toBe('Falha na parte 2 de 5 da gravação (Móvel)')
   })
 })
 

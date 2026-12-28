@@ -36,20 +36,62 @@ export function getErrorMessage(error: unknown): string {
  */
 export function getImportActionErrorMessage(error: unknown): string {
   if (!(error instanceof ClientResponseError)) {
-    if (error instanceof Error && error.message?.trim()) {
-      return error.message
+    const rawMsg = error instanceof Error ? error.message.trim() : ''
+    // Erros de rede que chegam como Error puro (fora do SDK), ex.:
+    // TypeError: Failed to fetch — traduzir em vez de mostrar o texto cru.
+    if (rawMsg) {
+      const lower = rawMsg.toLowerCase()
+      if (
+        lower.includes('failed to fetch') ||
+        lower.includes('networkerror') ||
+        lower.includes('load failed')
+      ) {
+        return `Falha de conexão ao gravar os dados. Verifique sua internet e tente novamente. (${rawMsg})`
+      }
+      if (
+        lower.includes('timeout') ||
+        lower.includes('timed out') ||
+        lower.includes('tempo limite')
+      ) {
+        return 'O servidor demorou demais para responder (tempo limite). O processo pode continuar pesado no momento — aguarde um instante e tente novamente.'
+      }
+      return rawMsg
     }
     return 'Erro inesperado ao gravar a importação.'
   }
 
-  // status 0: falha de rede / requisição abortada (sem resposta HTTP do servidor).
-  // O SDK devolve ClientResponseError com status 0 e a causa original em originalError.
+  // status 0: falha de rede / requisição abortada / timeout (sem resposta HTTP
+  // do servidor). O SDK devolve ClientResponseError com status 0 e a causa
+  // original em originalError. Timeout/abort e queda de rede têm mensagens
+  // distintas para que a falha se autodiagnostique.
   if (error.status === 0) {
-    const cause =
+    const causeMsg =
       error.originalError instanceof Error && error.originalError.message?.trim()
         ? error.originalError.message
         : ''
-    return `Falha de conexão ao gravar os dados. Verifique sua internet e tente novamente.${cause ? ` (${cause})` : ''}`
+    const causeName =
+      error.originalError instanceof Error && error.originalError.name
+        ? error.originalError.name
+        : ''
+    const cause = `${causeMsg} ${causeName}`.toLowerCase()
+
+    const isTimeout =
+      cause.includes('timeout') ||
+      cause.includes('timed out') ||
+      cause.includes('tempo limite') ||
+      causeName === 'timeouterror' ||
+      causeName === 'abortexrror'
+    const isAbort =
+      causeName === 'aborterror' || cause.includes('aborted') || cause.includes('signal is aborted')
+
+    if (isTimeout && !isAbort) {
+      return 'O servidor demorou demais para responder (tempo limite). O processo pode continuar pesado no momento — aguarde um instante e tente novamente.'
+    }
+    if (isAbort) {
+      return 'A gravação foi interrompida antes de o servidor responder. Verifique se a importação ainda não está em andamento e tente novamente.'
+    }
+
+    return `Falha de conexão ao gravar os dados. Verifique sua internet e tente novamente.${causeMsg ? ` (${causeMsg})` : ''}`
   }
 
   const detail = getErrorMessage(error)
