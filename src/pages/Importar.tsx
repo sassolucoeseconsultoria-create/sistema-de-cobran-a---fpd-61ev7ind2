@@ -71,7 +71,7 @@ import {
 import { FPD_STATUSES, type StoreRecord } from '@/types/fpd'
 import { useAuth } from '@/contexts/AuthContext'
 import { useUserStoreAccess } from '@/hooks/useUserStoreAccess'
-import { getErrorMessage } from '@/lib/pocketbase/errors'
+import { getErrorMessage, getImportActionErrorMessage } from '@/lib/pocketbase/errors'
 import pb from '@/lib/pocketbase/client'
 import { applyMonthYearMask, isValidDateMMAAAA } from '@/lib/clientFormatters'
 import {
@@ -754,7 +754,8 @@ export const Importar: React.FC = () => {
       return true
     } catch (err: unknown) {
       console.error('Erro ao salvar registro FPD:', err)
-      const msg = getErrorMessage(err)
+      // Mensagem específica do motivo real (sessão inválida, regra ADM, dados inválidos)
+      const msg = getImportActionErrorMessage(err)
       setFileQueue((prev) =>
         prev.map((q) =>
           q.id === item.id ? { ...q, status: 'error', errorMessage: `Erro ao salvar: ${msg}` } : q,
@@ -985,9 +986,11 @@ export const Importar: React.FC = () => {
         errorStr.toLowerCase().includes('rate limit') ||
         (err as { status?: number })?.status === 429
 
+      // Mensagem específica do motivo real (sessão inválida, regra ADM, dados inválidos)
+      // em vez do texto cru/genérico do SDK ("Something went wrong").
       const friendlyMsg = is429
         ? 'Importação mais lenta por limite de requisições: aguarde, o processo continua automaticamente.'
-        : errorStr || 'Ocorreu um erro ao salvar os registros.'
+        : getImportActionErrorMessage(err)
 
       toast({
         title: 'Erro na importação em lote',
