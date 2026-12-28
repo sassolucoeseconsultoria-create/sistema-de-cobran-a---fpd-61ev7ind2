@@ -301,86 +301,47 @@ const SOURCES_LABELS = [
 ] as const
 
 export async function fetchDistinctReferenceDates(): Promise<string[]> {
-  // Cada fonte é consultada de forma independente: uma falha NÃO pode zerar a
-  // lista global de referências (engolir o erro e retornar [] deixava o painel
-  // vazio). Falhas são logadas e a fonte falha é simplesmente ignorada na
-  // composição do resultado — nunca o conjunto inteiro.
-  const results = await Promise.allSettled([
-    fetchImportedFiles(),
-    fetchFpdRecords(),
-    fetchVendorConsolidations(),
-    pb.collection('movel').getFullList<{ data_referencia?: string }>({
-      fields: 'data_referencia',
-      filter: 'data_referencia != "" && data_referencia != null',
-      requestKey: null,
-    }),
-    pb.collection('residencial').getFullList<{ data_referencia?: string }>({
-      fields: 'data_referencia',
-      filter: 'data_referencia != "" && data_referencia != null',
-      requestKey: null,
-    }),
-    pb.collection('reference_date_permissions').getFullList<{ referente?: string }>({
-      fields: 'referente',
-      filter: 'referente != "" && referente != null',
-      requestKey: null,
-    }),
-  ])
-
-  results.forEach((res, idx) => {
-    if (res.status === 'rejected') {
-      console.error(
-        `[fetchDistinctReferenceDates] Falha na fonte ${SOURCES_LABELS[idx] ?? idx}:`,
-        res.reason,
+  // CAUSA RAIZ ELIMINADA: esta função NUNCA mais varre movel/residencial.
+  // Antes eram 6 getFullList (pages de 1000 linhas, 30-96s no servidor) em
+  // CADA página que usa useAllowedReferenceDates — as varreduras paralelas
+  // saturavam o backend e derrubavam a gravação do lote da importação aos
+  // 25% ("Failed to fetch"). Agora é UMA chamada à rota server-side agregada
+  // /backend/v1/custom/reference-dates (lê apenas imported_files, coleção
+  // leve, com cache de 10s no servidor) e devolve já normalizada em MM/AAAA.
+  //
+  // Fallback: se a rota falhar (rede/timeout), tentamos imported_files direto
+  // (1 request paginado leve) — NUNCA voltamos a varrer movel/residencial.
+  try {
+    const res = await pb.send<{ dates?: string[]; truncated?: boolean }>(
+      '/backend/v1/custom/reference-dates',
+      { method: 'GET', requestKey: null },
+    )
+    const dates = Array.isArray(res?.dates) ? res.dates.map((d) => String(d).trim()) : []
+    if (res?.truncated) {
+      console.warn(
+        '[fetchDistinctReferenceDates] imported_files excedeu o limite da rota server-side — use o reload manual para forçar atualização.',
       )
     }
-  })
-
-  const files = results[0].status === 'fulfilled' ? results[0].value : []
-  const fpdRecords = results[1].status === 'fulfilled' ? results[1].value : []
-  const vendorRecords = results[2].status === 'fulfilled' ? results[2].value : []
-  const movelRecords = results[3].status === 'fulfilled' ? results[3].value : []
-  const resRecords = results[4].status === 'fulfilled' ? results[4].value : []
-  const permRecords = results[5].status === 'fulfilled' ? results[5].value : []
-
-  const set = new Set<string>()
-  // Normaliza (trim) cada valor coletado antes de agregar
-  const addNormalized = (value?: string | null) => {
-    const trimmed = (value ?? '').trim()
-    if (trimmed !== '') set.add(trimmed)
+    if (dates.length > 0) {
+      return sortReferenceDatesDesc(dates)
+    }
+  } catch (err) {
+    console.error('[fetchDistinctReferenceDates] Falha na rota server-side:', err)
   }
 
-  for (const f of files) {
-    addNormalized(f.reference_date || f.data_referencia)
+  // Fallback leve (nunca varre movel/residencial)
+  try {
+    const files = await fetchImportedFiles()
+    const dates = new Set<string>()
+    for (const f of files) {
+      const d = (f.reference_date || '').trim()
+      if (d) dates.add(d)
+    }
+    return sortReferenceDatesDesc(Array.from(dates))
+  } catch (err) {
+    console.error('[fetchDistinctReferenceDates] Falha no fallback imported_files:', err)
+    return []
   }
-
-  for (const r of fpdRecords) {
-    addNormalized(r.referente)
-  }
-
-  for (const v of vendorRecords) {
-    addNormalized(v.data_referencia)
-  }
-
-  for (const m of movelRecords) {
-    addNormalized(m.data_referencia)
-  }
-
-  for (const res of resRecords) {
-    addNormalized(res.data_referencia)
-  }
-
-  for (const p of permRecords) {
-    addNormalized(p.referente)
-  }
-
-  if (set.size === 0 && results.some((r) => r.status === 'rejected')) {
-    console.warn(
-      '[fetchDistinctReferenceDates] Nenhuma referência coletada e houve falhas de rede — retornando lista vazia apenas neste caso.',
-    )
-  }
-
-  // Sort descending by parsed date (MM/AAAA ou DD/MM/AAAA) via sortReferenceDatesDesc
-  return sortReferenceDatesDesc(Array.from(set))
 }
 
 export async function getImportedFiles(): Promise<ImportedFileRecord[]> {
