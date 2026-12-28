@@ -300,6 +300,16 @@ const SOURCES_LABELS = [
   'reference_date_permissions',
 ] as const
 
+export async function fallbackImportedFilesDates(): Promise<string[]> {
+  const files = await fetchImportedFiles()
+  const dates = new Set<string>()
+  for (const f of files) {
+    const d = (f.reference_date || '').trim()
+    if (d) dates.add(d)
+  }
+  return sortReferenceDatesDesc(Array.from(dates))
+}
+
 export async function fetchDistinctReferenceDates(): Promise<string[]> {
   // CAUSA RAIZ ELIMINADA: esta função NUNCA mais varre movel/residencial.
   // Antes eram 6 getFullList (pages de 1000 linhas, 30-96s no servidor) em
@@ -326,18 +336,25 @@ export async function fetchDistinctReferenceDates(): Promise<string[]> {
       return sortReferenceDatesDesc(dates)
     }
   } catch (err) {
+    // 403 de usuário comum: a rota é restrita a ADM. O fallback leve (abaixo)
+    // mantém as datas visíveis para qualquer perfil autenticado.
+    const forbidden =
+      typeof err === 'object' &&
+      err !== null &&
+      'status' in err &&
+      (err as { status?: unknown }).status === 403
+    if (forbidden) {
+      console.info(
+        '[fetchDistinctReferenceDates] Rota server-side restrita a ADM; usando fallback imported_files.',
+      )
+      return await fallbackImportedFilesDates()
+    }
     console.error('[fetchDistinctReferenceDates] Falha na rota server-side:', err)
   }
 
   // Fallback leve (nunca varre movel/residencial)
   try {
-    const files = await fetchImportedFiles()
-    const dates = new Set<string>()
-    for (const f of files) {
-      const d = (f.reference_date || '').trim()
-      if (d) dates.add(d)
-    }
-    return sortReferenceDatesDesc(Array.from(dates))
+    return await fallbackImportedFilesDates()
   } catch (err) {
     console.error('[fetchDistinctReferenceDates] Falha no fallback imported_files:', err)
     return []
