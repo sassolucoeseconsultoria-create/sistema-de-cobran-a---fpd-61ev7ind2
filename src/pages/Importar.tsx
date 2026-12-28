@@ -42,7 +42,6 @@ import {
   findStoreByName,
   saveVendorConsolidationsFromLines,
   matchStore,
-  fetchDistinctReferenceDates,
 } from '@/services/fpdService'
 import {
   parseXlsxFile,
@@ -842,7 +841,7 @@ export const Importar: React.FC = () => {
   const allCompleted = fileQueue.length > 0 && fileQueue.every((q) => q.status === 'done')
 
   // Open batch import modal for selected type
-  const openBatchModal = async (type: BatchImportType) => {
+  const openBatchModal = (type: BatchImportType) => {
     if (!isAdm) {
       toast({
         title: 'Acesso Restrito',
@@ -863,17 +862,9 @@ export const Importar: React.FC = () => {
     setBatchProgressMsg('')
     setBatchProgressPct(0)
 
-    let initialDate = (globalReferenceDate || '').trim()
-    if (!initialDate) {
-      try {
-        const distinctDates = await fetchDistinctReferenceDates()
-        if (distinctDates.length > 0 && distinctDates[0]) {
-          initialDate = distinctDates[0].trim()
-        }
-      } catch {
-        // ignore fallback error
-      }
-    }
+    // A referência MÊS/ANO é informada pelo usuário na tela — sem varredura de
+    // coleções para descobrir datas (isso saturava o servidor durante o import).
+    const initialDate = (globalReferenceDate || '').trim()
     setBatchRefDate(initialDate)
     setBatchModalOpen(true)
   }
